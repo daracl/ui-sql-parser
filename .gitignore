@@ -1,0 +1,12 @@
+/vscode
+.DS_Store
+/node_modules
+/.tmp/
+
+package-lock.json
+
+dist/*
+docs/*
+*.map
+style/*.css
+.claude/settings.local.json

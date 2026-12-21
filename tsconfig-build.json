@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": [],
+    // 선언 생성 전용. tsc-alias 가 선언 파일의 @/·@t/ 경로를 상대 경로로 바꾸려면 baseUrl 기준의 paths 가 필요하다(ui-grid 와 같다).
+    "baseUrl": ".",
+    "rootDir": "src",
+    "allowJs": false,
+    "paths": {
+      "@/*": ["src/*"],
+      "@t/*": ["src/types/*"]
+    }
+  },
+  "include": ["src/**/*.ts"]
+}
