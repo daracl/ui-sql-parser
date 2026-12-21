@@ -41,6 +41,12 @@ export type SqlFeature =
   | 'slashSeparator'
   /** 줄에 혼자 있는 GO 로 문장을 나눈다 */
   | 'goSeparator'
+  /** // 한 줄 주석 */
+  | 'doubleSlashComment'
+  /** 블록 주석 안의 블록 주석 */
+  | 'nestedComment'
+  /** #name / ##name 임시 테이블 이름 */
+  | 'hashIdentifier'
   // ---- parser
   /** LIMIT n [OFFSET m] */
   | 'limitOffset'
@@ -78,6 +84,16 @@ export type SqlFeature =
   | 'ilike'
   /** REGEXP / RLIKE */
   | 'regexpOperator'
+  /** && / || / ! 를 AND / OR / NOT 으로 본다 */
+  | 'logicalSymbols'
+  /** ARRAY[…], array(서브쿼리), 이름[n], 이름[a:b] */
+  | 'arraySyntax'
+  /** ? / ?| / ?& 를 연산자로 본다(JSON). 파라미터 ? 와 겹친다 */
+  | 'questionOperator'
+  /** {…}, SET {…}, LIST {…} 컬렉션 값 */
+  | 'collectionLiteral'
+  /** FROM t USE / FORCE / IGNORE INDEX (…) */
+  | 'indexHint'
   /** CROSS APPLY / OUTER APPLY */
   | 'apply'
   /** UPDATE / DELETE 의 ORDER BY / LIMIT */

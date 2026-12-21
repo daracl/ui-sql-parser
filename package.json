@@ -1,6 +1,6 @@
 {
   "name": "@daracl/sql-parser",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Daracl SQL Parser - dialect extensible SQL lexer / tolerant parser for editor completion (framework independent, no runtime dependency)",
   "author": {
     "name": "daracl",

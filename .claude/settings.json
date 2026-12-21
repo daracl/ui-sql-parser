@@ -1,0 +1,21 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pnpm run build)",
+      "Bash(pnpm run build:tsc)",
+      "Bash(pnpm run test)",
+      "Bash(pnpm run lint)",
+      "Bash(pnpm run typecheck)",
+      "Bash(pnpm test)",
+      "Bash(pnpm exec jest*)",
+      "Bash(node ../ui-common-harness/scripts/*)"
+    ],
+    "deny": [
+      "Edit(dist/**)",
+      "Bash(npm publish*)",
+      "Bash(yarn publish*)",
+      "Bash(pnpm publish*)",
+      "Bash(git push*)"
+    ]
+  }
+}

@@ -1,0 +1,191 @@
+name: Publish to npm and GitHub Release
+
+# package.json 의 version 이 npm 에 없으면 검증 → 빌드 → npm 배포를 하고,
+# 배포가 끝난 버전에 GitHub Release(v<version>)가 없으면 만든다.
+# 판단 기준이 "npm · GitHub 에 이미 있는가" 라서 여러 커밋을 한 번에 push 해도,
+# 실패한 실행을 다시 돌려도 이미 끝난 단계는 건너뛴다.
+on:
+  push:
+    branches: [master]
+    paths: [package.json]
+  # 실패한 배포 · 릴리스를 손으로 다시 시도할 때 쓴다(master 에서만 동작)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-npm-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      npm-tag: ${{ steps.check.outputs.npm-tag }}
+      publish: ${{ steps.check.outputs.publish }}
+      release: ${{ steps.check.outputs.release }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          # 의존성을 설치하지 않는 job 이라 패키지 관리자 캐시를 쓰지 않는다
+          package-manager-cache: false
+      - name: Check npm version and GitHub Release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node <<'NODE'
+          const { spawnSync } = require('node:child_process');
+          const { appendFileSync, readFileSync } = require('node:fs');
+          const { name, version } = JSON.parse(readFileSync('package.json', 'utf8'));
+          if (typeof name !== 'string' || typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) {
+            throw new Error('package.json must contain a name and a valid semantic version.');
+          }
+
+          // npm 에 이 버전이 있는지 본다. 패키지 · 버전이 없으면 E404, 그 밖의 실패는 멈춘다
+          const npm = spawnSync('npm', ['view', `${name}@${version}`, 'version', '--json'], { encoding: 'utf8' });
+          let published;
+          if (npm.status === 0) {
+            published = npm.stdout.trim() !== '';
+          } else if (/E404/.test(npm.stderr)) {
+            published = false;
+          } else {
+            console.error(npm.stderr);
+            throw new Error('Failed to query the npm registry.');
+          }
+
+          // GitHub Release 가 있는지 본다
+          const tag = `v${version}`;
+          const gh = spawnSync('gh', ['release', 'view', tag, '--repo', process.env.GITHUB_REPOSITORY, '--json', 'tagName'], { encoding: 'utf8' });
+          let released;
+          if (gh.status === 0) {
+            released = true;
+          } else if (/release not found/i.test(gh.stderr)) {
+            released = false;
+          } else {
+            console.error(gh.stderr);
+            throw new Error('Failed to query GitHub Releases.');
+          }
+
+          // 1.0.0-beta.1 같은 선행 버전은 latest 를 덮지 않도록 next 태그로 배포한다
+          const npmTag = version.includes('-') ? 'next' : 'latest';
+          console.log(`${name}@${version}: npm ${published ? 'published' : 'not published'}, release ${tag} ${released ? 'exists' : 'missing'}`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\nnpm-tag=${npmTag}\npublish=${!published}\nrelease=${!released}\n`);
+          NODE
+
+  publish:
+    needs: check
+    if: needs.check.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # 기본값은 OIDC(Trusted Publishing). 호환되지 않는 환경에서만 저장소 변수를 token 으로 설정한다.
+      NPM_AUTH_MODE: ${{ vars.NPM_AUTH_MODE || 'oidc' }}
+      NPM_TAG: ${{ needs.check.outputs.npm-tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # Node 를 먼저 준비하고 pnpm 을 설치한다(pnpm/action-setup v6 권장 순서).
+      # setup-node 의 cache: pnpm 은 실행 시점에 PATH 에서 pnpm 을 찾다가 실패하므로 쓰지 않고,
+      # pnpm store 캐시는 pnpm/action-setup 의 cache 로 한다.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      # pnpm 버전은 package.json 의 packageManager 를 따른다
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+      - name: Validate authentication mode
+        shell: bash
+        run: |
+          case "$NPM_AUTH_MODE" in
+            oidc|token) ;;
+            *) echo 'NPM_AUTH_MODE must be oidc or token.' >&2; exit 1 ;;
+          esac
+      - name: Set up package managers
+        # npm 은 배포(Trusted Publishing)에만 쓴다
+        run: |
+          npm install --global npm@11
+          node --version
+          npm --version
+          pnpm --version
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm run typecheck
+      - name: Lint
+        run: pnpm run lint
+      - name: Test
+        run: pnpm test --runInBand
+      - name: Build
+        run: pnpm run build
+      - name: Check package contents
+        # 배포될 파일 목록을 로그에 남긴다
+        run: npm pack --dry-run --ignore-scripts
+      - name: Publish with Trusted Publishing
+        if: env.NPM_AUTH_MODE == 'oidc'
+        # prepublishOnly 의 중복 빌드를 생략한다. 위에서 검증과 빌드를 끝냈다.
+        run: npm publish --access public --ignore-scripts --tag "$NPM_TAG"
+      - name: Publish with npm token
+        if: env.NPM_AUTH_MODE == 'token'
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo 'NPM_TOKEN secret is required for token authentication.' >&2
+            exit 1
+          fi
+          printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$RUNNER_TEMP/npm-publish.npmrc"
+          NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/npm-publish.npmrc" npm publish --access public --ignore-scripts --tag "$NPM_TAG"
+
+  release:
+    needs: [check, publish]
+    # npm 배포가 성공했거나(이번 실행) 이미 배포된 버전(publish 건너뜀)일 때만 릴리스한다
+    if: >-
+      !cancelled()
+      && needs.check.outputs.release == 'true'
+      && (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        shell: bash
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; skipping."
+            exit 0
+          fi
+          # 태그가 이미 있으면 이 커밋을 가리키는지 확인한다
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            tagged_commit=$(git rev-list -n 1 "$tag")
+            if [ "$tagged_commit" != "$GITHUB_SHA" ]; then
+              echo "Tag $tag points to $tagged_commit instead of $GITHUB_SHA." >&2
+              exit 1
+            fi
+          fi
+          args=(--target "$GITHUB_SHA" --generate-notes --title "$tag")
+          if [[ "$VERSION" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$tag" "${args[@]}"

@@ -73,17 +73,35 @@ export interface ParseResult {
   tables: TableRef[];
 }
 
-function parseOne(text: string, start: number, dialect: SqlDialect): ParseResult {
-  const tokens = tokenize(text, dialect).filter((token) => token.type !== 'comment');
-  const parser = new Parser(tokens, dialect, false);
-  const error = parser.run();
-  const tables = parser.allTables.filter((table) => table.kind !== 'subquery');
-  if (error instanceof SqlSyntaxError) return { valid: false, error: { message: error.message, offset: start + error.offset }, tables: tables.length > 0 ? tables : lenientTables(tokens, dialect) };
-  return { valid: true, tables };
+/** 닫히지 않은 문자열 / 주석 / 인용 식별자. 문법 오류보다 앞에 있으면 그것을 오류로 본다 */
+function lexicalError(all: Token[], error: SqlSyntaxError | 'unknown' | null): SqlSyntaxError | 'unknown' | null {
+  const open = all.find((token) => token.unterminated);
+  if (!open || (error instanceof SqlSyntaxError && error.offset < open.start)) return error;
+  const what = open.type === 'comment' ? 'comment' : open.type === 'quoted' ? 'quoted identifier' : open.type === 'param' ? 'parameter' : 'string';
+  return new SqlSyntaxError(`unterminated ${what}`, open.start);
 }
 
-/** SQL 의 문장마다 문법을 확인하고 쓴 테이블을 찾는다 */
+/** 문장 하나를 읽는다. ; 없이 이어 쓴 문이 있으면 문마다 결과를 낸다 */
+function parseOne(text: string, start: number, dialect: SqlDialect): ParseResult[] {
+  const all = tokenize(text, dialect);
+  const tokens = all.filter((token) => token.type !== 'comment');
+  const parser = new Parser(tokens, dialect, false);
+  const error = lexicalError(all, parser.run());
+  const bounds = [{ token: 0, tables: 0 }, ...parser.splits, { token: tokens.length, tables: parser.allTables.length }];
+  const results: ParseResult[] = [];
+  for (let i = 0; i < bounds.length - 1; i += 1) {
+    const tables = parser.allTables.slice(bounds[i]!.tables, bounds[i + 1]!.tables).filter((table) => table.kind !== 'subquery');
+    const last = i === bounds.length - 2;
+    if (last && error instanceof SqlSyntaxError) {
+      const fallback = tables.length > 0 ? tables : lenientTables(tokens.slice(bounds[i]!.token), dialect);
+      results.push({ valid: false, error: { message: error.message, offset: start + error.offset }, tables: fallback });
+    } else results.push({ valid: true, tables });
+  }
+  return results;
+}
+
+/** SQL 의 문장마다 문법을 확인하고 쓴 테이블을 찾는다. ; 없이 이어 쓴 문(select 1 select 2)도 나눈다 */
 export function parse(sql: string, options: CompleteOptions = {}): ParseResult[] {
   const dialect = getDialect(options.dialect);
-  return splitStatements(sql, dialect).map((statement) => parseOne(statement.text, statement.start, dialect));
+  return splitStatements(sql, dialect).flatMap((statement) => parseOne(statement.text, statement.start, dialect));
 }

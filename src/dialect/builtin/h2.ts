@@ -1,0 +1,24 @@
+import { defineDialect } from '../registry';
+
+export const h2 = defineDialect({
+  id: 'h2',
+  name: 'H2',
+  extends: 'standard',
+  features: {
+    backtickIdentifier: true,
+    dollarQuotedString: true,
+    doubleSlashComment: true,
+    top: true,
+    mergeKey: true,
+    doubleColonCast: true,
+    ilike: true,
+    regexpOperator: true,
+    qualify: true,
+    minus: true,
+    dmlLimit: true,
+    useStatement: true,
+    showStatement: true,
+  },
+  reserved: ['MINUS', 'QUALIFY', 'TOP'],
+  functions: ['IFNULL', 'NVL', 'NOW', 'DATEADD', 'DATEDIFF', 'FORMATDATETIME', 'PARSEDATETIME', 'GROUP_CONCAT', 'LISTAGG', 'SUBSTR', 'INSTR', 'TO_CHAR', 'TO_DATE'],
+});

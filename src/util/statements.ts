@@ -8,24 +8,37 @@ interface Segment {
   end: number;
 }
 
-/** 줄에 혼자 있는 토큰인지(GO, /) */
-function aloneOnLine(sql: string, token: Token): boolean {
+/**
+ * 줄에 혼자 있는 구분자(GO, /)면 구분자가 끝나는 위치, 아니면 -1.
+ * count 면 뒤에 반복 횟수가 와도 된다(GO 3): 그 줄 끝까지가 구분자다.
+ */
+function separatorEnd(sql: string, token: Token, count: boolean): number {
   const lineStart = sql.lastIndexOf('\n', token.start - 1) + 1;
   let lineEnd = sql.indexOf('\n', token.end);
   if (lineEnd < 0) lineEnd = sql.length;
-  return sql.slice(lineStart, token.start).trim() === '' && sql.slice(token.end, lineEnd).trim() === '';
+  if (sql.slice(lineStart, token.start).trim() !== '') return -1;
+  const rest = sql.slice(token.end, lineEnd).trim();
+  if (rest === '') return token.end;
+  return count && /^\d+$/.test(rest) ? lineEnd : -1;
+}
+
+function separatorOf(sql: string, token: Token, dialect: SqlDialect): number {
+  if (token.type === 'punct' && token.text === ';') return token.end;
+  if (dialect.has('goSeparator') && token.type === 'word' && token.upper === 'GO') return separatorEnd(sql, token, true);
+  if (dialect.has('slashSeparator') && token.type === 'operator' && token.text === '/') return separatorEnd(sql, token, false);
+  return -1;
 }
 
 function segments(sql: string, dialect: SqlDialect): Segment[] {
   const list: Segment[] = [];
   let start = 0;
   tokenize(sql, dialect).forEach((token) => {
-    const separator = (token.type === 'punct' && token.text === ';')
-      || (dialect.has('goSeparator') && token.type === 'word' && token.upper === 'GO' && aloneOnLine(sql, token))
-      || (dialect.has('slashSeparator') && token.type === 'operator' && token.text === '/' && aloneOnLine(sql, token));
-    if (!separator) return;
+    // GO 3 의 3 처럼 구분자에 딸린 토큰
+    if (token.start < start) return;
+    const end = separatorOf(sql, token, dialect);
+    if (end < 0) return;
     list.push({ start, end: token.start });
-    start = token.end;
+    start = end;
   });
   list.push({ start, end: sql.length });
   return list;

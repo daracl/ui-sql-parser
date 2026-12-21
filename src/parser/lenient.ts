@@ -70,7 +70,22 @@ function closeOf(tokens: Token[], index: number): number {
   return -1;
 }
 
-/** index 의 토큰부터 `(서브쿼리) [AS] 별칭` 을 읽는다. 서브쿼리가 내보내는 컬럼도 알아낸다 */
+/** index 의 여는 괄호부터 `(이름, …)` 를 읽는다. 이름 목록이 아니면 null */
+function readNames(tokens: Token[], index: number, dialect: SqlDialect): { names: string[]; next: number } | null {
+  if (!isSym(tokens[index], '(')) return null;
+  const names: string[] = [];
+  let i = index + 1;
+  for (;;) {
+    if (!isName(tokens[i], dialect)) return null;
+    names.push(unquote(tokens[i]!.text));
+    i += 1;
+    if (isSym(tokens[i], ')')) return { names, next: i + 1 };
+    if (!isSym(tokens[i], ',')) return null;
+    i += 1;
+  }
+}
+
+/** index 의 토큰부터 `(서브쿼리) [AS] 별칭 [(컬럼, …)]` 를 읽는다. 서브쿼리가 내보내는 컬럼도 알아낸다 */
 function readDerived(tokens: Token[], index: number, dialect: SqlDialect): { table: TableRef; next: number } | null {
   if (!isSym(tokens[index], '(')) return null;
   const close = closeOf(tokens, index);
@@ -80,7 +95,10 @@ function readDerived(tokens: Token[], index: number, dialect: SqlDialect): { tab
   let next = close + 1;
   if (tokens[next]?.type === 'word' && tokens[next]!.upper === 'AS') next += 1;
   if (!isName(tokens[next], dialect)) return null;
-  return { table: { kind: 'subquery', name: '', alias: unquote(tokens[next]!.text), columns: inner.output }, next: next + 1 };
+  const alias = unquote(tokens[next]!.text);
+  // 별칭 뒤의 컬럼 이름이 서브쿼리 / VALUES 의 컬럼 이름을 바꾼다
+  const renamed = readNames(tokens, next + 1, dialect);
+  return { table: { kind: 'subquery', name: '', alias, columns: renamed ? renamed.names : inner.output }, next: renamed ? renamed.next : next + 1 };
 }
 
 /** 이름이 범위에서 보이는 CTE 면 CTE 로 바꾼다(컬럼을 안다) */

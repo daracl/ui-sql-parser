@@ -79,6 +79,9 @@ parse('select * from A a join B b on a.id = b.id');
 parse('select * from A where and x = 1')[0].error;
 // { message: 'syntax error, expect expression, actual and', offset: 22 }
 
+parse('select 1 select 2').length;                    // 2 : ; 없이 이어 쓴 문도 나눈다
+parse("select * from t where a = 'x")[0].error;       // { message: 'unterminated string', offset: 26 }
+
 splitStatements('select 1; select 2', getDialect('h2'));   // [{ text: 'select 1', start: 0, end: 8 }, …]
 tokenize('select `a` from t', getDialect('mysql'));          // 토큰 목록(주석 포함)
 ```
@@ -100,6 +103,8 @@ tokenize('select `a` from t', getDialect('mysql'));          // 토큰 목록(�
 | `cubrid` | | standard |
 
 `getDialect(name)` 는 대소문자 / 공백 / `-` `_` 를 무시하고 찾는다. 모르는 이름은 `standard` 다.
+
+기본 방언은 방언 하나가 파일 하나다(`src/dialect/builtin/<id>.ts`). 기본 방언을 더할 때는 같은 모양의 파일을 만들고 `src/dialect/dialects.ts` 의 `builtinDialects` 목록에 넣는다.
 
 ### 새 DB 추가
 
@@ -153,18 +158,24 @@ registerDialect({
 
 | 구분 | 기능 |
 |---|---|
-| 어휘 | `backtickIdentifier`, `bracketIdentifier`, `doubleQuoteString`, `backslashEscape`, `hashComment`, `dollarQuotedString`, `qQuoteString`, `atVariable`, `slashSeparator`, `goSeparator` |
-| 조회 | `limitOffset`, `limitComma`, `top`, `fetchFirst`, `offsetRows`, `connectBy`, `minus`, `qualify`, `distinctOn`, `apply`, `straightJoin`, `lateral`, `tableHint` |
+| 어휘 | `backtickIdentifier`, `bracketIdentifier`, `doubleQuoteString`, `backslashEscape`, `hashComment`, `doubleSlashComment`, `nestedComment`, `dollarQuotedString`, `qQuoteString`, `atVariable`, `hashIdentifier`, `slashSeparator`, `goSeparator` |
+| 조회 | `limitOffset`, `limitComma`, `top`, `fetchFirst`, `offsetRows`, `connectBy`, `minus`, `qualify`, `distinctOn`, `apply`, `straightJoin`, `lateral`, `tableHint`, `indexHint` |
 | 변경 | `returning`, `outputClause`, `merge`, `mergeKey`, `onDuplicateKey`, `onConflict`, `replaceInto`, `insertSet`, `dmlLimit`, `dmlFrom`, `dmlJoin` |
-| 식 | `doubleColonCast`, `ilike`, `regexpOperator` |
+| 식 | `doubleColonCast`, `ilike`, `regexpOperator`, `logicalSymbols`, `arraySyntax`, `questionOperator`, `collectionLiteral` |
 | 문 | `useStatement`, `showStatement` |
 
 ## 지원 범위와 한계
 
-- 읽는 문: SELECT(WITH, 집합 연산, 서브쿼리, 조인, 윈도 함수, CASE), INSERT, UPDATE, DELETE, MERGE, TRUNCATE, DROP / ALTER TABLE(앞부분), CREATE TABLE … AS / VIEW / INDEX
-- 그 밖의 문(프로시저 블록, GRANT, 방언 전용 명령)은 건너뛴다. 그 안의 커서는 토큰만 보고 어림한다(`recovered: true`)
+- 읽는 문: SELECT(WITH, 재귀 CTE 의 SEARCH / CYCLE, 집합 연산, 서브쿼리, 조인, GROUPING SETS, WINDOW 절, 윈도 함수, CASE, 잠금 절), INSERT, UPDATE, DELETE(MySQL 다중 테이블 포함), MERGE, TRUNCATE, DROP / ALTER TABLE(앞부분), CREATE TABLE(컬럼 이름과 자료형) / VIEW / INDEX
+- 그 밖의 문(프로시저 블록, GRANT, 방언 전용 명령)은 건너뛴다. 그 안의 커서는 토큰만 보고 어림한다(`recovered: true`). `parse` 는 건너뛴 문을 문법에 맞는 것으로 본다
+- `;` 없이 이어 쓴 문(`select 1 select 2`)은 다음 문의 첫 낱말(SELECT, INSERT, UPDATE, DELETE, MERGE, WITH, CREATE, DROP, ALTER, TRUNCATE)에서 나눈다
+- 닫히지 않은 문자열 / 주석 / 인용 이름은 `parse` 에서 오류다(`unterminated string` 등)
 - `BEGIN … END` 블록 안의 `;` 는 문장 구분으로 본다
-- PIVOT, 다중 테이블 INSERT, 윈도 프레임(ROWS BETWEEN …) 안쪽은 자세히 읽지 않는다
+- PIVOT / UNPIVOT, MODEL, MATCH_RECOGNIZE, JSON_TABLE, 다중 테이블 INSERT(INSERT ALL)는 읽지 못한다. 윈도 프레임(ROWS BETWEEN …), 배열 첨자(`a[1:2]`), CREATE TABLE 의 컬럼 제약 / 기본값 안쪽은 자세히 읽지 않는다
+
+### 검증한 SQL
+
+Java 판 `daracl-sql-formatter` / `daracl-sql-parser` 의 테스트 SQL(입력 1,597개)로 확인했다. 그쪽에서 정상으로 보는 SQL 1,072개는 모두 `parse` 를 통과한다. 그쪽에서 틀렸다고 보는 SQL 65개 중 64개는 오류로 나온다. 남은 1개는 `;` 없이 이어 쓴 두 SELECT 이며, 이 라이브러리는 Java 판 `daracl-sql-parser` 처럼 두 문으로 나눈다.
 
 ## 개발
 
