@@ -6,6 +6,9 @@ export const sqlserver = defineDialect({
   extends: 'standard',
   aliases: ['mssql', 'sybase', 'jtds', 'microsoftsqlserver'],
   features: {
+    // standard 의 [1, 2] / {1, 2} 값 문법 중 이 DB 에 없는 것은 끈다
+    arraySyntax: false,
+    collectionLiteral: false,
     limitOffset: false,
     bracketIdentifier: true,
     atVariable: true,

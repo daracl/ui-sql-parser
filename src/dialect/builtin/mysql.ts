@@ -6,6 +6,9 @@ export const mysql = defineDialect({
   // standard 를 물려받되 없는 기능은 끈다
   extends: 'standard',
   features: {
+    // standard 의 [1, 2] / {1, 2} 값 문법 중 이 DB 에 없는 것은 끈다
+    arraySyntax: false,
+    collectionLiteral: false,
     merge: false,
     fetchFirst: false,
     offsetRows: false,

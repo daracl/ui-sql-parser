@@ -35,6 +35,10 @@ const TABLE_CONSTRAINT_WORDS = new Set(['CONSTRAINT', 'PRIMARY', 'UNIQUE', 'FORE
 const TABLE_SOURCE_WORDS = new Set(['LIKE', 'PARTITION', 'OF', 'CLONE']);
 /** { 앞에 붙는 컬렉션 종류(CUBRID) */
 const COLLECTION_WORDS = new Set(['SET', 'MULTISET', 'LIST', 'SEQUENCE']);
+/** 이름 '문자열' 로 쓰는 타입 리터럴의 이름(방언의 자료형 이름에 더해 본다): UUID '…', TIMESTAMPTZ '…', BX'CAFE' */
+const TYPED_LITERALS = new Set(['UUID', 'JSON', 'JSONB', 'INET', 'CIDR', 'BYTEA', 'XML', 'TIMETZ', 'TIMESTAMPTZ', 'TIMESTAMPLTZ', 'DATETIME', 'DATETIMETZ', 'DATETIMELTZ', 'GEOMETRY', 'GEOGRAPHY', 'POINT', 'LINE', 'LSEG', 'BOX', 'PATH', 'POLYGON', 'CIRCLE', 'MACADDR', 'MACADDR8', 'BIT', 'VARBIT', 'MONEY', 'TSVECTOR', 'TSQUERY', 'BX']);
+/** 함수 인자 앞에 오는 낱말: xmlparse(document '…') */
+const ARGUMENT_PREFIX: Record<string, string[]> = { XMLPARSE: ['DOCUMENT', 'CONTENT'], XMLSERIALIZE: ['DOCUMENT', 'CONTENT'] };
 /** 창 정의의 앞 낱말(이것이 아니면 다른 창의 이름이다) */
 const WINDOW_SPEC_WORDS = new Set(['PARTITION', 'ORDER', 'ROWS', 'RANGE', 'GROUPS']);
 /** 식이 올 자리에서 쓸 수 있는 키워드 */
@@ -1531,6 +1535,8 @@ export class Parser {
       if (this.sym('*')) continue;
       // trim(both 'x' from name) 의 앞 낱말
       if (name === 'TRIM' && (this.is('BOTH') || this.is('LEADING') || this.is('TRAILING'))) this.pos += 1;
+      // xmlparse(document '…') 의 앞 낱말
+      if (ARGUMENT_PREFIX[name]?.some((word) => this.is(word)) && !this.isSym(',', 1) && !this.isSym(')', 1)) this.pos += 1;
       // 이름 붙인 인자: f(low => 1)
       if ((this.peek().type === 'word' || this.peek().type === 'quoted') && this.isSym('=>', 1)) this.pos += 2;
       if (!between.some((word) => this.is(word))) this.expression();
@@ -1573,6 +1579,51 @@ export class Parser {
     this.needSym(close);
   }
 
+  /** { 다음의 항목(닫는 } 까지): {1, 2}(집합), {'a': 1, 'b': 2}(맵) */
+  private braceItems(kind: NameKind): void {
+    if (this.sym('}')) return;
+    do {
+      this.expression(kind);
+      // 'a':1 처럼 붙여 쓰면 렉서가 :1 을 파라미터로 읽는다. 식 뒤에는 파라미터가 올 수 없으므로 값으로 본다
+      if (this.peek().type === 'param' && this.peek().text.startsWith(':')) this.pos += 1;
+      else if (this.sym(':')) this.expression(kind);
+    } while (this.sym(','));
+    this.needSym('}');
+  }
+
+  /**
+   * TIME / TIMESTAMP 뒤에 (정밀도), WITH [LOCAL] TIME ZONE, WITHOUT TIME ZONE 이 오고 그 뒤가 문자열이면
+   * 문자열까지의 토큰 수. 아니면 0(컬럼 이름 time 일 수 있다)
+   */
+  private timeLiteralLength(): number {
+    let k = 1;
+    if (this.isSym('(', k)) {
+      if (this.peek(k + 1).type !== 'number' || !this.isSym(')', k + 2)) return 0;
+      k += 3;
+    }
+    if (this.is('WITH', k) || this.is('WITHOUT', k)) {
+      const withZone = this.is('WITH', k);
+      k += 1;
+      if (withZone && this.is('LOCAL', k)) k += 1;
+      if (!this.is('TIME', k) || !this.is('ZONE', k + 1)) return 0;
+      k += 2;
+    }
+    return k > 1 && this.peek(k).type === 'string' ? k + 1 : 0;
+  }
+
+  /** 지금 낱말이 타입 이름이고 바로 뒤가 문자열이면(타입 리터럴) 그 토큰 수. 아니면 0 */
+  private typedLiteralLength(word: string): number {
+    // type 'string' 을 모든 타입에 쓰는 방언(PostgreSQL 계열)
+    const anyType = this.dialect.has('doubleColonCast') && this.dialect.has('distinctOn');
+    if (this.peek(1).type === 'string') {
+      if (this.dialect.reserved.has(word)) return 0;
+      return anyType || TYPED_LITERALS.has(word) || this.dialect.dataTypes.includes(word) ? 2 : 0;
+    }
+    // 스키마가 붙은 타입: pg_catalog.int4 '1'
+    if (anyType && this.isSym('.', 1) && this.peek(2).type === 'word' && this.peek(3).type === 'string') return 4;
+    return 0;
+  }
+
   private primary(kind: NameKind): string | undefined {
     if (this.atCaret()) {
       this.expectName(kind, []);
@@ -1607,7 +1658,7 @@ export class Parser {
     if (this.dialect.has('collectionLiteral') && (this.isSym('{') || (token.type === 'word' && COLLECTION_WORDS.has(token.upper) && this.isSym('{', 1)))) {
       if (token.type === 'word') this.pos += 1;
       this.pos += 1;
-      this.listUntil('}', kind);
+      this.braceItems(kind);
       return undefined;
     }
     if (token.type === 'word') {
@@ -1648,6 +1699,26 @@ export class Parser {
       }
       if ((word === 'DATE' || word === 'TIME' || word === 'TIMESTAMP') && this.peek(1).type === 'string') {
         this.pos += 2;
+        return undefined;
+      }
+      // TIME WITH TIME ZONE '…', TIMESTAMP(3) WITHOUT TIME ZONE '…'
+      if (word === 'TIME' || word === 'TIMESTAMP') {
+        const length = this.timeLiteralLength();
+        if (length > 0) {
+          this.pos += length;
+          return undefined;
+        }
+      }
+      // T-SQL 타입의 정적 메서드 / 속성: geometry::STGeomFromText('…', 0), hierarchyid::GetRoot()
+      // (tableHint 는 SQL Server 계열만 켠다) 타입 이름과 :: 를 넘기면 뒤는 함수 호출로 읽힌다
+      if (this.dialect.has('tableHint') && this.isSym('::', 1) && this.peek(2).type === 'word') {
+        this.pos += 2;
+        return this.primary(kind);
+      }
+      // UUID '…', TIMETZ '…', point '(1,2)', pg_catalog.int4 '1'
+      const typed = this.typedLiteralLength(word);
+      if (typed > 0) {
+        this.pos += typed;
         return undefined;
       }
       // 함수 이름은 예약어여도 된다(left(…), replace(…), if(…))

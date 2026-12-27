@@ -5,6 +5,9 @@ export const oracle = defineDialect({
   name: 'Oracle',
   extends: 'standard',
   features: {
+    // standard 의 [1, 2] / {1, 2} 값 문법 중 이 DB 에 없는 것은 끈다
+    arraySyntax: false,
+    collectionLiteral: false,
     limitOffset: false,
     qQuoteString: true,
     slashSeparator: true,

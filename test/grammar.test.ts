@@ -181,3 +181,63 @@ describe('DML / DDL 문법', () => {
     expect(valid('create view v as select id from t with read only', 'oracle')).toEqual([true]);
   });
 });
+
+describe('DB 고유 리터럴', () => {
+  const each = (dialect: string, literals: string[]) => {
+    literals.forEach((literal) => {
+      expect([literal, valid(`insert into t (a) values (${literal})`, dialect)]).toEqual([literal, [true]]);
+      expect([literal, valid(`update t set a = ${literal} where id = 1`, dialect)]).toEqual([literal, [true]]);
+      expect([literal, valid(`select ${literal}`, dialect)]).toEqual([literal, [true]]);
+    });
+  };
+
+  test('시간 타입 리터럴의 수식어', () => {
+    each('h2', ['TIME WITH TIME ZONE \'10:20:30+09:00\'', 'TIMESTAMP WITH TIME ZONE \'2026-01-02 10:20:30+09:00\'', 'TIMESTAMP WITHOUT TIME ZONE \'2026-01-02 10:20:30\'']);
+    each('standard', ['TIME WITH TIME ZONE \'10:20:30+09:00\'', 'TIMESTAMP WITH TIME ZONE \'2026-01-02 10:20:30+09:00\'']);
+    each('postgresql', ['TIME WITH TIME ZONE \'10:20:30+09\'', 'TIMESTAMP(3) \'2026-01-02 10:20:30.123\'', 'TIMESTAMP(3) WITH TIME ZONE \'2026-01-02 10:20:30.123+09\'']);
+    each('oracle', ['TIMESTAMP WITH LOCAL TIME ZONE \'2026-01-02 10:20:30\'', 'TIMESTAMP \'2026-01-02 10:20:30.123 +09:00\'']);
+  });
+
+  test('타입 이름 문자열 리터럴', () => {
+    each('postgresql', ['TIMETZ \'10:20:30+09\'', 'TIMESTAMPTZ \'2026-01-02 10:20:30+09\'', 'point \'(1,2)\'', 'inet \'192.168.0.1\'', 'json \'{"a":1}\'', 'pg_catalog.int4 \'1\'']);
+    each('cubrid', ['DATETIME \'2026-01-02 10:20:30.123\'', 'TIMESTAMPTZ \'2026-01-02 10:20:30 +09:00\'', 'TIMESTAMPLTZ \'2026-01-02 10:20:30 +09:00\'', 'DATETIMETZ \'2026-01-02 10:20:30.123 +09:00\'', 'DATETIMELTZ \'2026-01-02 10:20:30.123 +09:00\'']);
+    each('h2', ['JSON \'{"a":1}\'', 'UUID \'123e4567-e89b-12d3-a456-426614174000\'', 'GEOMETRY \'POINT (1 2)\'']);
+    each('standard', ['UUID \'123e4567-e89b-12d3-a456-426614174000\'', 'BX\'CAFE\'']);
+  });
+
+  test('배열 / 집합 / 맵 리터럴과 첨자', () => {
+    each('standard', ['[1, 2, 3]', '[]', '[[1, 2], [3]]', '{\'a\': 1}', '{\'a\':1, \'b\':2}', '{1, 2, 3}', '{}']);
+    each('h2', ['ARRAY[1, 2, 3]']);
+    each('cubrid', ['{1, 2, 3}', '{\'a\', \'b\'}']);
+    expect(valid('select a[1], b[1][2], c[1:2] from t', 'standard')).toEqual([true]);
+    expect(valid('select [1, 2, 3] as a, [\'a\', \'b\'] as b', 'standard')).toEqual([true]);
+    // 이 문법이 없는 DB 는 그대로 오류다
+    expect(valid('select [1, 2] from t', 'mysql')).toEqual([false]);
+    expect(valid('select [1, 2] from dual', 'oracle')).toEqual([false]);
+    expect(valid('select {1, 2} from t', 'postgresql')).toEqual([false]);
+    // SQL Server 의 [이름] 은 인용 식별자다
+    expect(tableNames(at('select [a] from [dbo].[t] where |', 'sqlserver'))).toEqual(['t']);
+  });
+
+  test('타입 이름을 컬럼 이름으로 써도 된다', () => {
+    expect(valid('select time, date, timestamp, point, datetime, bit, box, path, line, money from t')).toEqual([true]);
+    expect(valid('select t.point from t where time = \'10:20:30\'', 'postgresql')).toEqual([true]);
+    expect(valid('select timestamp from t where timestamp > 1', 'h2')).toEqual([true]);
+    // 예약어 뒤의 문자열은 타입 리터럴이 아니다
+    expect(valid('select case when a = 1 then \'x\' else \'y\' end from t', 'postgresql')).toEqual([true]);
+    expect(valid('select a from t where b like \'x%\' and c in (\'a\', \'b\')', 'postgresql')).toEqual([true]);
+  });
+
+  test('리터럴 뒤에서도 자동완성 문맥을 안다', () => {
+    const result = at('select * from emp e where e.hired > TIMESTAMP WITH TIME ZONE \'2026-01-02 10:20:30+09:00\' and e.|', 'h2');
+    expect(result.recovered).toBe(false);
+    expect(tableNames(result)).toEqual(['emp e']);
+    expect(at('select * from t where a = [1, 2] and |', 'standard').recovered).toBe(false);
+    expect(at('update t set a = TIMETZ \'10:20:30+09\' where |', 'postgresql').recovered).toBe(false);
+  });
+
+  test('xmlparse(document …)', () => {
+    expect(valid('insert into t (a) values (XMLPARSE(DOCUMENT \'<a>1</a>\'))', 'standard')).toEqual([true]);
+    expect(valid('select xmlparse(content \'<a/>\'), document from t', 'postgresql')).toEqual([true]);
+  });
+});

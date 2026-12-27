@@ -5,6 +5,8 @@ export const h2 = defineDialect({
   name: 'H2',
   extends: 'standard',
   features: {
+    // standard 의 [1, 2] / {1, 2} 값 문법 중 이 DB 에 없는 것은 끈다
+    collectionLiteral: false,
     backtickIdentifier: true,
     dollarQuotedString: true,
     doubleSlashComment: true,

@@ -6,6 +6,8 @@ export const postgresql = defineDialect({
   extends: 'standard',
   aliases: ['postgres', 'pg', 'pgsql'],
   features: {
+    // standard 의 [1, 2] / {1, 2} 값 문법 중 이 DB 에 없는 것은 끈다
+    collectionLiteral: false,
     dollarQuotedString: true,
     nestedComment: true,
     arraySyntax: true,

@@ -83,20 +83,20 @@ describe('방언', () => {
 
 describe('새 방언 추가', () => {
   test('기능 조합만으로 등록한다', () => {
-    registerDialect({ id: 'db2', name: 'DB2', extends: 'standard', aliases: ['DB2 UDB'], features: { limitOffset: false, fetchFirst: true }, functions: ['VALUE'], startKeywords: ['VALUES'] });
-    expect(getDialect('db2 udb').id).toBe('db2');
-    expect(getDialect('db2').functions).toContain('VALUE');
-    expect(at('|', 'db2').keywords).toContain('VALUES');
-    expect(at('select * from A order by x |', 'db2').keywords).toContain('FETCH');
-    expect(at('select * from A order by x |', 'db2').keywords).not.toContain('LIMIT');
-    expect(kinds(at('select * from A a where |', 'db2'))).toEqual(['column']);
+    registerDialect({ id: 'informix', name: 'Informix', extends: 'standard', aliases: ['Informix IDS'], features: { limitOffset: false, fetchFirst: true }, functions: ['VALUE'], startKeywords: ['VALUES'] });
+    expect(getDialect('informix ids').id).toBe('informix');
+    expect(getDialect('informix').functions).toContain('VALUE');
+    expect(at('|', 'informix').keywords).toContain('VALUES');
+    expect(at('select * from A order by x |', 'informix').keywords).toContain('FETCH');
+    expect(at('select * from A order by x |', 'informix').keywords).not.toContain('LIMIT');
+    expect(kinds(at('select * from A a where |', 'informix'))).toEqual(['column']);
   });
 
   test('다른 방언을 물려받고 일부만 바꾼다', () => {
-    registerDialect({ id: 'altibase', extends: 'oracle', features: { limitOffset: true }, reserved: ['LIMIT'] });
-    expect(at('select * from A order by x |', 'altibase').keywords).toEqual(expect.arrayContaining(['LIMIT', 'FETCH']));
-    expect(at('select * from A where x = 1 |', 'altibase').keywords).toContain('CONNECT BY');
-    expect(getDialect('altibase').functions).toContain('NVL');
+    registerDialect({ id: 'goldilocks', extends: 'oracle', features: { limitOffset: true }, reserved: ['LIMIT'] });
+    expect(at('select * from A order by x |', 'goldilocks').keywords).toEqual(expect.arrayContaining(['LIMIT', 'FETCH']));
+    expect(at('select * from A where x = 1 |', 'goldilocks').keywords).toContain('CONNECT BY');
+    expect(getDialect('goldilocks').functions).toContain('NVL');
   });
 
   test('새 문은 statements 로 문법을 더한다', () => {
@@ -121,5 +121,74 @@ describe('새 방언 추가', () => {
     expect(parse('analyze table T compute statistics', { dialect: 'mydb' })[0]!.valid).toBe(true);
     // 다른 방언에는 영향이 없다
     expect(at('analyze |', 'standard').recovered).toBe(true);
+  });
+});
+
+describe('추가 방언(DB2, Derby, HSQLDB, SQLite, Firebird, ClickHouse, Altibase)', () => {
+  const valid = (sql: string, dialect: string) => parse(sql, { dialect }).map((item) => item.valid);
+
+  test('DB 종류 이름으로 찾는다', () => {
+    expect(dialectIds()).toEqual(expect.arrayContaining(['db2', 'derby', 'hsqldb', 'sqlite', 'firebird', 'clickhouse', 'altibase']));
+    ['db2', 'derby', 'hsqldb', 'sqlite', 'firebird', 'clickhouse', 'altibase'].forEach((id) => expect(getDialect(id.toUpperCase()).id).toBe(id));
+    expect(getDialect('sqlite3').id).toBe('sqlite');
+    expect(getDialect('Apache Derby').id).toBe('derby');
+  });
+
+  test('공통 문장은 모든 방언에서 읽는다', () => {
+    ['db2', 'derby', 'hsqldb', 'sqlite', 'firebird', 'clickhouse', 'altibase'].forEach((dialect) => {
+      expect([dialect, valid('select a.id, count(*) from emp a join dept d on a.dept_id = d.id where a.name like \'x%\' group by a.id having count(*) > 1 order by 1', dialect)]).toEqual([dialect, [true]]);
+      expect([dialect, valid('insert into t (a, b) values (1, \'x\'); update t set a = 2 where b = \'x\'; delete from t where a = 2', dialect)]).toEqual([dialect, [true, true, true]]);
+    });
+  });
+
+  test('행 수 제한', () => {
+    // LIMIT 가 있는 DB
+    ['hsqldb', 'sqlite', 'clickhouse', 'altibase', 'db2'].forEach((dialect) => expect([dialect, at('select * from A order by x |', dialect).keywords]).toEqual([dialect, expect.arrayContaining(['LIMIT'])]));
+    // LIMIT 가 없는 DB 는 OFFSET / FETCH 만
+    ['derby', 'firebird'].forEach((dialect) => {
+      expect([dialect, at('select * from A order by x |', dialect).keywords]).toEqual([dialect, expect.not.arrayContaining(['LIMIT'])]);
+      expect(at('select * from A order by x |', dialect).keywords).toContain('FETCH');
+      expect(valid('select * from t order by a offset 5 rows fetch first 10 rows only', dialect)).toEqual([true]);
+    });
+    expect(at('select * from A order by x |', 'sqlite').keywords).not.toContain('FETCH');
+    expect(valid('select * from t limit 5, 10', 'sqlite')).toEqual([true]);
+    expect(valid('select * from t limit 5, 10', 'clickhouse')).toEqual([true]);
+    expect(valid('select * from t limit 5, 10', 'altibase')).toEqual([true]);
+    expect(at('select |', 'hsqldb').keywords).toContain('TOP');
+    expect(at('select |', 'db2').keywords).not.toContain('TOP');
+  });
+
+  test('방언마다 다른 문법', () => {
+    // SQLite : [이름] / `이름`, ON CONFLICT, RETURNING, REPLACE INTO
+    expect(valid('select [a], `b` from [t] where c = @p', 'sqlite')).toEqual([true]);
+    expect(at('insert into T (a) values (1) |', 'sqlite').keywords).toEqual(expect.arrayContaining(['ON CONFLICT', 'RETURNING']));
+    expect(valid('replace into t (a) values (1)', 'sqlite')).toEqual([true]);
+    expect(valid('insert into t (a) values (1) on conflict (a) do update set a = 2 returning a', 'sqlite')).toEqual([true]);
+    // Firebird : RETURNING
+    expect(valid('insert into t (a) values (1) returning a', 'firebird')).toEqual([true]);
+    // ClickHouse : 배열 / 맵 값, ::, ILIKE, 역슬래시 이스케이프
+    expect(valid('select [1, 2] as a, {\'k\': 1} as m, x::String, arr[1] from `t` where name ilike \'a%\' and s = \'it\\\'s\'', 'clickhouse')).toEqual([true]);
+    expect(at('select a from A where b |', 'clickhouse').keywords).toContain('ILIKE');
+    // Altibase : Oracle 호환(CONNECT BY, MINUS)
+    expect(at('select * from A where x = 1 |', 'altibase').keywords).toContain('CONNECT BY');
+    expect(at('select a from A |', 'altibase').keywords).toContain('MINUS');
+    expect(valid('select nvl(a, 0) from t minus select b from u', 'altibase')).toEqual([true]);
+    expect(valid('insert into t (a, b, c, d, e) values (BYTE\'0102\', VARBYTE\'CAFE\', NIBBLE\'AB\', BIT\'10\', VARBIT\'1010\')', 'altibase')).toEqual([true]);
+    // SQL Server : 타입의 정적 메서드
+    expect(valid('insert into t (a, b) values (geometry::STGeomFromText(\'POINT(1 2)\', 0), geography::Point(37, 127, 4326))', 'sqlserver')).toEqual([true]);
+    expect(valid('update t set h = hierarchyid::GetRoot() where id = 1', 'sqlserver')).toEqual([true]);
+    expect(valid('select geometry::Parse(\'x\') from dual', 'oracle')).toEqual([false]);
+    // 값 문법이 없는 DB 는 오류 그대로
+    ['derby', 'firebird', 'altibase'].forEach((dialect) => expect([dialect, valid('select [1, 2] from t', dialect)]).not.toEqual([dialect, [true]]));
+    ['db2', 'derby', 'hsqldb', 'sqlite', 'firebird'].forEach((dialect) => expect([dialect, valid('select {1, 2} from t', dialect)]).toEqual([dialect, [false]]));
+    expect(valid('insert into t (a) values (ARRAY[1, 2, 3])', 'hsqldb')).toEqual([true]);
+  });
+
+  test('함수 / 자료형 후보', () => {
+    expect(getDialect('sqlite').functions).toEqual(expect.arrayContaining(['STRFTIME', 'IFNULL', 'COUNT']));
+    expect(getDialect('db2').functions).toEqual(expect.arrayContaining(['VARCHAR_FORMAT', 'LISTAGG']));
+    expect(getDialect('firebird').dataTypes).toEqual(expect.arrayContaining(['INT128', 'DECFLOAT']));
+    expect(getDialect('altibase').functions).toEqual(expect.arrayContaining(['NVL', 'DECODE']));
+    expect(at('|', 'sqlite').keywords).toEqual(expect.arrayContaining(['PRAGMA', 'REPLACE INTO']));
   });
 });

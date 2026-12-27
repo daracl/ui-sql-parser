@@ -127,7 +127,7 @@ export function defineDialect(definition: SqlDialectDefinition): SqlDialectDefin
 
 /**
  * 방언을 등록한다. 같은 id 를 다시 등록하면 바꾼다.
- * 새 DB 는 `registerDialect({ id: 'db2', extends: 'standard', features: { fetchFirst: true } })` 처럼 다른 부분만 적는다.
+ * 새 DB 는 `registerDialect({ id: 'informix', extends: 'standard', features: { fetchFirst: true } })` 처럼 다른 부분만 적는다.
  */
 export function registerDialect(definition: SqlDialectDefinition): void {
   const id = key(definition.id);
