@@ -192,3 +192,33 @@ describe('추가 방언(DB2, Derby, HSQLDB, SQLite, Firebird, ClickHouse, Altiba
     expect(at('|', 'sqlite').keywords).toEqual(expect.arrayContaining(['PRAGMA', 'REPLACE INTO']));
   });
 });
+
+describe('DB2 절차형 블록', () => {
+  const db2 = getDialect('db2');
+  const texts = (sql: string, dialect = db2) => splitStatements(sql, dialect).map((item) => item.text);
+
+  it('프로시저 본문 안의 ; 에서 나누지 않는다', () => {
+    const proc = 'create procedure ZT_META_PR(in x int) language sql begin insert into ZT_META_T (id, name) values (x, \'p\'); end';
+    expect(texts(proc)).toEqual([proc]);
+    expect(texts(`${proc}; select 1 from sysibm.sysdummy1`)).toEqual([proc, 'select 1 from sysibm.sysdummy1']);
+  });
+
+  it('제어문(END IF / END WHILE)과 CASE … END 를 블록 끝으로 보지 않는다', () => {
+    const proc = 'create or replace procedure p1(in x int, out y int) language sql begin declare v int default 0; if x > 0 then set v = x; end if; '
+      + 'while v < 10 do set v = case when v > 5 then v + 2 else v + 1 end; end while; set y = v; end';
+    expect(texts(`${proc}; select 2`)).toEqual([proc, 'select 2']);
+  });
+
+  it('함수 · 트리거 · BEGIN 복합문도 한 문장이다', () => {
+    const fn = 'create function f1(x int) returns int language sql begin atomic declare v int; set v = x + 1; return v; end';
+    const tr = 'create trigger tr1 after insert on t1 referencing new as n for each row begin atomic update t1 set a = 1 where id = n.id; end';
+    const block = 'begin declare v int; set v = 1; end';
+    expect(texts([fn, tr, block, 'select 3'].join(';\n'))).toEqual([fn, tr, block, 'select 3']);
+  });
+
+  it('블록이 아닌 문장과 다른 방언은 그대로 나눈다', () => {
+    expect(texts('create function f2(x int) returns int return x + 1; create table t (id int); select case when 1 = 1 then 1 end from t; select 4')).toHaveLength(4);
+    expect(texts('begin; select 1; commit')).toEqual(['begin', 'select 1', 'commit']);
+    expect(texts('create procedure p() begin select 1; end', getDialect('mysql'))).toHaveLength(2);
+  });
+});
